@@ -13,12 +13,18 @@ import (
 	"github.com/isakpeder/personalkafka/internal/record"
 )
 
+// how many bytes of records go between index entries by default
+const defaultIndexInterval = 4096
+
 // segment is one file on disk holding records back to back.
 type segment struct {
-	file       *os.File // the open file
-	size       int64    // bytes in the file so far, also where the next record will start
-	baseOffset int64    // number of the first record in file
-	nextOffset int64    // number next appended record will get
+	file            *os.File // the open file
+	index           *index   // where some of the records start, for fast lookups
+	size            int64    // bytes in the file so far, also where the next record will start
+	baseOffset      int64    // number of the first record in file
+	nextOffset      int64    // number next appended record will get
+	indexInterval   int64    // bytes of records between index entries
+	bytesSinceIndex int64    // bytes appended since the last index entry
 }
 
 // return s the file name for a segment, zero-paddded so names sort in number order
@@ -84,11 +90,26 @@ func openSegment(dir string, baseOffset int64) (*segment, error) {
 		return nil, err
 	}
 
+	idx, err := openIndex(dir, baseOffset) // "data/00000000000000001000.index"
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+
+	// On reopen, count from where the last indexed record started, so spacing picks up where it left off
+	bytesSinceIndex := info.Size()
+	if n := len(idx.entries); n > 0 {
+		bytesSinceIndex = info.Size() - int64(idx.entries[n-1].pos)
+	}
+
 	return &segment{
-		file:       file,
-		size:       info.Size(),
-		baseOffset: baseOffset,
-		nextOffset: baseOffset + count,
+		file:            file,
+		index:           idx,
+		size:            info.Size(),
+		baseOffset:      baseOffset,
+		nextOffset:      baseOffset + count,
+		indexInterval:   defaultIndexInterval,
+		bytesSinceIndex: bytesSinceIndex,
 	}, nil
 }
 
@@ -109,8 +130,18 @@ func (s *segment) append(payload []byte) (offset, pos int64, err error) {
 		return 0, 0, errors.Join(err, s.file.Truncate(pos))
 	}
 
-	s.size += int64(n) // next record starts after this one
-	s.nextOffset++     // and gets the next number
+	// Once enough bytes went by since the last entry, note where this record starts.
+	// A failed index write is ok to skip: the record is already saved, lookups just
+	// scan a bit further, and the next append tries again.
+	if s.bytesSinceIndex >= s.indexInterval {
+		if s.index.write(offset, pos) == nil {
+			s.bytesSinceIndex = 0
+		}
+	}
+
+	s.size += int64(n)            // next record starts after this one
+	s.nextOffset++                // and gets the next number
+	s.bytesSinceIndex += int64(n) // counts toward the next index entry
 	return offset, pos, nil
 }
 
@@ -124,17 +155,17 @@ func (s *segment) readAt(pos int64) ([]byte, error) {
 	return record.Read(section)                             // reads one record and checks its CRC
 }
 
-// forces the file's data onto physical disk -> ultimately to survive power cut
+// forces the file's data and its index onto physical disk -> ultimately to survive power cut
 func (s *segment) sync() error {
-	return s.file.Sync()
+	return errors.Join(s.file.Sync(), s.index.sync())
 }
 
-// puts data on the disk, then closes file (closes even if sync fails)
+// puts data on the disk, then closes file and index (closes even if sync fails)
 func (s *segment) close() error {
-	return errors.Join(s.sync(), s.file.Close())
+	return errors.Join(s.file.Sync(), s.file.Close(), s.index.close()) // index.close syncs the index itself
 }
 
-// closes file, then deletes it
+// closes file, then deletes it and its index
 func (s *segment) remove() error {
-	return errors.Join(s.file.Close(), os.Remove(s.file.Name()))
+	return errors.Join(s.file.Close(), os.Remove(s.file.Name()), s.index.remove())
 }
