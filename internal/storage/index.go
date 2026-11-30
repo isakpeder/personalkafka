@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 )
 
 const entrySize = 8 // 4 bytes relative offset + 4 bytes position
@@ -82,6 +83,24 @@ func (idx *index) write(offset, pos int64) error {
 
 	idx.entries = append(idx.entries, indexEntry{relOffset: uint32(relOffset), pos: uint32(pos)})
 	return nil
+}
+
+// returns the closest indexed record at or before offset: its offset and byte position.
+// With no entry that early, returns the segment's first record (base offset, position 0).
+func (idx *index) lookup(offset int64) (entryOffset, pos int64) {
+	relOffset := offset - idx.baseOffset // 1003 - 1000 -> 3
+
+	// sort.Search binary searches for the first entry with a bigger relOffset than ours.
+	// Entries are sorted (write makes sure), so the one right before it is the closest at or before.
+	i := sort.Search(len(idx.entries), func(i int) bool {
+		return int64(idx.entries[i].relOffset) > relOffset
+	})
+	if i == 0 { // every entry is after offset, or there are none
+		return idx.baseOffset, 0
+	}
+
+	entry := idx.entries[i-1]
+	return idx.baseOffset + int64(entry.relOffset), int64(entry.pos)
 }
 
 // forces the index onto physical disk
