@@ -155,6 +155,36 @@ func (s *segment) readAt(pos int64) ([]byte, error) {
 	return record.Read(section)                             // reads one record and checks its CRC
 }
 
+// returns the payload of record number offset. The index gives a nearby starting point,
+// then records are read forward untill the right one.
+func (s *segment) read(offset int64) ([]byte, error) {
+	if offset < s.baseOffset || offset >= s.nextOffset { // not in this segment, or not written yet
+		return nil, fmt.Errorf("storage: offset %d outside segment", offset)
+	}
+
+	current, pos := s.index.lookup(offset) // closest indexed record at or before offset: 1003 -> 1002 at byte 20
+	if pos > s.size {                      // index ahead of the data, only after a crash (fixed in recovery)
+		return nil, fmt.Errorf("storage: index position %d past end of segment", pos)
+	}
+
+	section := io.NewSectionReader(s.file, pos, s.size-pos) // from pos to end of good data, file position untouched
+	reader := bufio.NewReader(section)                      // records come one after another, so read in big chunks
+
+	for {
+		payload, err := record.Read(reader)
+		if errors.Is(err, io.EOF) { // offset is below nextOffset so it should be here, running out means file is wrong
+			return nil, io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return nil, err
+		}
+		if current == offset {
+			return payload, nil
+		}
+		current++ // skipped one, the next record has the next number
+	}
+}
+
 // forces the file's data and its index onto physical disk -> ultimately to survive power cut
 func (s *segment) sync() error {
 	return errors.Join(s.file.Sync(), s.index.sync())

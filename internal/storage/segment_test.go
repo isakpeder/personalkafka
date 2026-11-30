@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -303,5 +304,95 @@ func TestReadAtKeepsFilePosition(t *testing.T) {
 	}
 	if before != after {
 		t.Errorf("file position moved from %d to %d", before, after)
+	}
+}
+
+// mustRead reads record number offset and returns its payload, failing the test on error.
+func mustRead(t *testing.T, s *segment, offset int64) string {
+	t.Helper()
+	payload, err := s.read(offset)
+	if err != nil {
+		t.Fatalf("read(%d): unexpected error: %v", offset, err)
+	}
+	return string(payload)
+}
+
+func TestReadByOffset(t *testing.T) {
+	tests := []struct {
+		name          string
+		indexInterval int64
+		wantEntries   int
+	}{
+		{"every record indexed", 0, 10},
+		{"every other record indexed", 25, 4}, // each record is 16 bytes: entries at 1002, 1004, 1006, 1008
+		{"nothing indexed", 1 << 20, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mustOpen(t, t.TempDir(), 1000)
+			s.indexInterval = tc.indexInterval
+			for i := range 10 {
+				mustAppend(t, s, fmt.Sprintf("record-%d", i)) // 8 header + 8 payload = 16 bytes
+			}
+
+			if len(s.index.entries) != tc.wantEntries {
+				t.Errorf("index entries = %d, want %d", len(s.index.entries), tc.wantEntries)
+			}
+			for i := 9; i >= 0; i-- { // backwards, so reads don't depend on the one before
+				want := fmt.Sprintf("record-%d", i)
+				if got := mustRead(t, s, 1000+int64(i)); got != want {
+					t.Errorf("read(%d) = %q, want %q", 1000+i, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestReadOffsetOutside(t *testing.T) {
+	s := mustOpen(t, t.TempDir(), 1000)
+	mustAppend(t, s, "hi")
+	mustAppend(t, s, "hello")
+
+	for _, offset := range []int64{999, 1002} { // before the segment, and not written yet
+		if _, err := s.read(offset); err == nil {
+			t.Errorf("read(%d): want an error", offset)
+		}
+	}
+}
+
+func TestReadAfterReopen(t *testing.T) {
+	dir := t.TempDir()
+	s := mustOpen(t, dir, 1000)
+	s.indexInterval = 0
+	mustAppend(t, s, "hi")
+	mustAppend(t, s, "hello")
+	mustAppend(t, s, "again")
+	if err := s.close(); err != nil {
+		t.Fatalf("close: unexpected error: %v", err)
+	}
+
+	s = mustOpen(t, dir, 1000)
+	if len(s.index.entries) != 3 {
+		t.Errorf("index entries after reopen = %d, want 3", len(s.index.entries))
+	}
+	if got := mustRead(t, s, 1001); got != "hello" {
+		t.Errorf("read(1001) = %q, want %q", got, "hello")
+	}
+}
+
+func TestRemoveDeletesBothFiles(t *testing.T) {
+	dir := t.TempDir()
+	s, err := openSegment(dir, 1000)
+	if err != nil {
+		t.Fatalf("openSegment: unexpected error: %v", err)
+	}
+	if err := s.remove(); err != nil {
+		t.Fatalf("remove: unexpected error: %v", err)
+	}
+
+	for _, name := range []string{segmentName(1000), indexName(1000)} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s still there: err = %v", name, err)
+		}
 	}
 }
