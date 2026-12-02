@@ -102,6 +102,11 @@ func (l *Log) active() *segment {
 	return l.segments[len(l.segments)-1]
 }
 
+// NextOffset is the number the next appended record will get.
+func (l *Log) NextOffset() int64 {
+	return l.active().nextOffset
+}
+
 // Append adds payload to the end of the log and returns its offset.
 func (l *Log) Append(payload []byte) (int64, error) {
 	if l.active().size >= l.config.MaxSegmentBytes { // newest segment is full, start the next one first
