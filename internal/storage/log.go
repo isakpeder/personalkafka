@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 )
 
 // ErrOutOfRange means the offset was never written, or was already deleted.
@@ -16,8 +17,9 @@ const defaultMaxSegmentBytes = 16 << 20 // 16 MiB
 
 // Config holds the log's settings.
 type Config struct {
-	MaxSegmentBytes int64 // start a new segment once the newest one reaches this size, 0 means 16 MiB
-	MaxLogBytes     int64 // delete oldest segments once the whole log is bigger than this, 0 means keep everything
+	MaxSegmentBytes int64         // start a new segment once the newest one reaches this size, 0 means 16 MiB
+	MaxLogBytes     int64         // delete oldest segments once the whole log is bigger than this, 0 means keep everything
+	MaxAge          time.Duration // delete segments whose newest record is older than this, 0 means keep forever
 }
 
 // Log is the full ordered list of records, stored as a folder of segments.
@@ -143,15 +145,26 @@ func (l *Log) size() int64 {
 }
 
 // DeleteOld deletes the oldest segments while the log is over its limits.
-// The newest segment is never deleted, it's where new records go.
+// The newest segment is never deleted, it's where new records go. Old segments are also checked
+// on every roll and open, the broker can call this on a timer so a quiet log still ages out.
 func (l *Log) DeleteOld() error {
 	for len(l.segments) > 1 {
+		oldest := l.segments[0]
+
 		tooBig := l.config.MaxLogBytes > 0 && l.size() > l.config.MaxLogBytes
-		if !tooBig {
+		tooOld := false
+		if l.config.MaxAge > 0 {
+			info, err := oldest.file.Stat()
+			if err != nil {
+				return err
+			}
+			// ModTime is when the file was last written, so when its newest record was added
+			tooOld = time.Since(info.ModTime()) > l.config.MaxAge
+		}
+		if !tooBig && !tooOld { // only checks the oldest, so the log never gets a gap in the middle
 			return nil
 		}
 
-		oldest := l.segments[0]
 		l.segments = l.segments[1:] // out of the log first, so reads of it give ErrOutOfRange even if deleting fails
 		if err := oldest.remove(); err != nil {
 			return err

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/isakpeder/personalkafka/internal/record"
 )
@@ -291,4 +292,47 @@ func TestRetentionBySizeOnOpen(t *testing.T) {
 	if got, want := baseOffsets(l), []int64{4}; !slices.Equal(got, want) {
 		t.Errorf("segments = %v, want %v", got, want)
 	}
+}
+
+// age sets the file's last modified time to d ago, like it was last written then.
+func age(t *testing.T, path string, d time.Duration) {
+	t.Helper()
+	then := time.Now().Add(-d)
+	if err := os.Chtimes(path, then, then); err != nil {
+		t.Fatalf("Chtimes: unexpected error: %v", err)
+	}
+}
+
+func TestRetentionByAge(t *testing.T) {
+	dir := closedLog(t, 5) // segments 0, 2, 4
+	age(t, filepath.Join(dir, segmentName(0)), 3*time.Hour)
+	age(t, filepath.Join(dir, segmentName(2)), 30*time.Minute)
+
+	l := mustOpenLog(t, dir, Config{MaxSegmentBytes: 32, MaxAge: time.Hour})
+	if got, want := baseOffsets(l), []int64{2, 4}; !slices.Equal(got, want) {
+		t.Errorf("segments = %v, want %v", got, want)
+	}
+}
+
+func TestRetentionByAgeStopsAtYoung(t *testing.T) {
+	dir := closedLog(t, 5)
+	age(t, filepath.Join(dir, segmentName(2)), 3*time.Hour) // old, but 0 before it is young
+
+	l := mustOpenLog(t, dir, Config{MaxSegmentBytes: 32, MaxAge: time.Hour})
+	if got, want := baseOffsets(l), []int64{0, 2, 4}; !slices.Equal(got, want) {
+		t.Errorf("segments = %v, want %v (deleting 2 alone would leave a gap)", got, want)
+	}
+}
+
+func TestRetentionByAgeKeepsNewest(t *testing.T) {
+	dir := closedLog(t, 5)
+	for _, baseOffset := range []int64{0, 2, 4} {
+		age(t, filepath.Join(dir, segmentName(baseOffset)), 3*time.Hour)
+	}
+
+	l := mustOpenLog(t, dir, Config{MaxSegmentBytes: 32, MaxAge: time.Hour})
+	if got, want := baseOffsets(l), []int64{4}; !slices.Equal(got, want) {
+		t.Errorf("segments = %v, want %v", got, want)
+	}
+	appendRecords(t, l, 5, 6) // numbering carries on after everything old is gone
 }
