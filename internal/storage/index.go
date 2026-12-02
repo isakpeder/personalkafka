@@ -103,6 +103,15 @@ func (idx *index) lookup(offset int64) (entryOffset, pos int64) {
 	return idx.baseOffset + int64(entry.relOffset), int64(entry.pos)
 }
 
+// reset empties the index, both the file and the entries in memory
+func (idx *index) reset() error {
+	if err := idx.file.Truncate(0); err != nil {
+		return err
+	}
+	idx.entries = idx.entries[:0] // same memory, length 0
+	return nil
+}
+
 // forces the index onto physical disk
 func (idx *index) sync() error {
 	return idx.file.Sync()

@@ -71,6 +71,13 @@ func OpenLog(dir string, config Config) (*Log, error) {
 		l.segments = append(l.segments, s)
 	}
 
+	// The newest segment's index can be out of date after a crash, so make it again from the records
+	if len(l.segments) > 0 {
+		if err := l.active().rebuildIndex(); err != nil {
+			return nil, errors.Join(err, l.Close())
+		}
+	}
+
 	// Brand new log: first segment starts at offset 0
 	if len(l.segments) == 0 {
 		s, err := openSegment(dir, 0)

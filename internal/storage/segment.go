@@ -132,12 +132,6 @@ func recoverSegment(dir string, baseOffset int64) (int64, error) {
 	if err := file.Truncate(good); err != nil {
 		return 0, err
 	}
-	// The index might point at the bytes just cut, so delete it. A sparse index can be
-	// empty: lookups just scan from the start until it's rebuilt.
-	err = os.Remove(filepath.Join(dir, indexName(baseOffset)))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return 0, err
-	}
 	return info.Size() - good, file.Sync() // cut is on the disk before anything new is appended
 }
 
@@ -158,19 +152,57 @@ func (s *segment) append(payload []byte) (offset, pos int64, err error) {
 		return 0, 0, errors.Join(err, s.file.Truncate(pos))
 	}
 
-	// Once enough bytes went by since the last entry, note where this record starts.
 	// A failed index write is ok to skip: the record is already saved, lookups just
 	// scan a bit further, and the next append tries again.
+	s.trackIndex(offset, pos, int64(n))
+
+	s.size += int64(n) // next record starts after this one
+	s.nextOffset++     // and gets the next number
+	return offset, pos, nil
+}
+
+// trackIndex adds an index entry for the record at pos once enough bytes went by since the
+// last one, then counts the record's n bytes toward the next entry.
+func (s *segment) trackIndex(offset, pos, n int64) error {
+	var err error
 	if s.bytesSinceIndex >= s.indexInterval {
-		if s.index.write(offset, pos) == nil {
+		err = s.index.write(offset, pos)
+		if err == nil {
 			s.bytesSinceIndex = 0
 		}
 	}
+	s.bytesSinceIndex += n
+	return err
+}
 
-	s.size += int64(n)            // next record starts after this one
-	s.nextOffset++                // and gets the next number
-	s.bytesSinceIndex += int64(n) // counts toward the next index entry
-	return offset, pos, nil
+// rebuildIndex throws the index away and makes it again from the records in the file.
+// After a crash the index can be out of date, like pointing at records that got cut off.
+func (s *segment) rebuildIndex() error {
+	if err := s.index.reset(); err != nil {
+		return err
+	}
+	s.bytesSinceIndex = 0
+
+	section := io.NewSectionReader(s.file, 0, s.size) // every good record, file position untouched
+	reader := bufio.NewReader(section)
+	offset, pos := s.baseOffset, int64(0) // first record: base offset at byte 0
+
+	for {
+		payload, err := record.Read(reader)
+		if errors.Is(err, io.EOF) { // indexed every record
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		n := int64(record.HeaderSize + len(payload))         // "hi" -> 10 bytes
+		if err := s.trackIndex(offset, pos, n); err != nil { // same spacing as append
+			return err
+		}
+		offset++ // next record has the next number
+		pos += n // and starts right after this one
+	}
 }
 
 // returns the payload of the record that starts at byte pos

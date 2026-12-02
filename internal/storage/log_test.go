@@ -215,12 +215,47 @@ func TestRecoverSegment(t *testing.T) {
 	if cut, err := recoverSegment(dir, 1000); err != nil || cut != 2 {
 		t.Errorf("recoverSegment = %d, %v, want 2, nil", cut, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, indexName(1000))); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("index still there after a cut: err = %v", err)
-	}
-
 	s = mustOpen(t, dir, 1000)
 	if s.size != 23 || s.nextOffset != 1002 {
 		t.Errorf("size, nextOffset = %d, %d, want 23, 1002", s.size, s.nextOffset)
+	}
+}
+
+func TestRebuildIndex(t *testing.T) {
+	dir := t.TempDir()
+	s := mustOpen(t, dir, 1000)
+	s.indexInterval = 0                         // index every record
+	mustAppend(t, s, "hi")                      // 1000 at 0
+	mustAppend(t, s, "hello")                   // 1001 at 10
+	mustAppend(t, s, "again")                   // 1002 at 23
+	if err := s.file.Truncate(10); err != nil { // like a crash losing the last two records but not their index entries
+		t.Fatalf("Truncate: unexpected error: %v", err)
+	}
+	s.close()
+
+	s = mustOpen(t, dir, 1000)
+	s.indexInterval = 0
+	if err := s.rebuildIndex(); err != nil {
+		t.Fatalf("rebuildIndex: unexpected error: %v", err)
+	}
+	if len(s.index.entries) != 1 {
+		t.Errorf("entries = %d, want 1 (only 1000 is left)", len(s.index.entries))
+	}
+
+	// 1001 and 1002 get new positions. A stale entry saying 1002 is at 23 would land mid record.
+	mustAppend(t, s, "later!") // 1001 at 10, 14 bytes
+	mustAppend(t, s, "x")      // 1002 at 24
+	if got := mustRead(t, s, 1002); got != "x" {
+		t.Errorf("read(1002) = %q, want %q", got, "x")
+	}
+}
+
+func TestOpenLogRebuildsIndex(t *testing.T) {
+	dir := closedLog(t, 3)
+	writeAt(t, filepath.Join(dir, indexName(2)), []byte{0, 0, 0, 5, 0, 0, 0, 100}, 0) // made up entry: 7 at byte 100
+
+	l := mustOpenLog(t, dir, smallSegments)
+	if n := len(l.active().index.entries); n != 0 {
+		t.Errorf("entries = %d, want 0 (records are smaller than the index interval)", n)
 	}
 }
