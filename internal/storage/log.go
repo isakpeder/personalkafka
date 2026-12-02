@@ -2,9 +2,14 @@ package storage
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 )
+
+// ErrOutOfRange means the offset was never written, or was already deleted.
+var ErrOutOfRange = errors.New("storage: offset out of range")
 
 // Log is the full ordered list of records, stored as a folder of segments.
 type Log struct {
@@ -49,6 +54,31 @@ func OpenLog(dir string) (*Log, error) {
 		l.segments = append(l.segments, s)
 	}
 	return l, nil
+}
+
+// active is the newest segment, the only one that gets new records
+func (l *Log) active() *segment {
+	return l.segments[len(l.segments)-1]
+}
+
+// Append adds payload to the end of the log and returns its offset.
+func (l *Log) Append(payload []byte) (int64, error) {
+	offset, _, err := l.active().append(payload) // position stays inside storage, callers only need the offset
+	return offset, err
+}
+
+// Read returns the payload of record number offset.
+func (l *Log) Read(offset int64) ([]byte, error) {
+	if offset < l.segments[0].baseOffset || offset >= l.active().nextOffset {
+		return nil, fmt.Errorf("%w: %d", ErrOutOfRange, offset) // %w keeps ErrOutOfRange checkable with errors.Is
+	}
+
+	// Segments are sorted by base offset, so binary search for the first one starting after offset.
+	// The one right before it holds the record: offset 1003 with segments 0, 1000, 2000 -> 1000.
+	i := sort.Search(len(l.segments), func(i int) bool {
+		return l.segments[i].baseOffset > offset
+	})
+	return l.segments[i-1].read(offset) // i is at least 1, the range check above made sure
 }
 
 // Close puts every segment on the disk and closes it (keeps going if one fails).
