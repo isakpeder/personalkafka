@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>personalkafka diagrams</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600&family=IBM+Plex+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: clinical, engineer-to-engineer; every label is a real identifier from the code.
+IDEA: an atlas plate: three strips on one shared horizontal axis (bytes and offsets grow left to right).
+PICTURE: three hand-drawn SVG plates: concepts, data flow, architecture.
+COLOUR and TYPE: deep sea ground, sky for built parts, signal pink for the one thing to look at; Hanken Grotesk + Plex Mono for file names.
+LAYOUT: title band, then one full-width strip per diagram, each with heading, figure, caption.
+*/
+:root{color-scheme:dark;--bg:#0a2540;--ink:#ffffff;--mute:#a9bdd3;--sky:#8fd3ff;--pink:#ff5c8a;--line:rgba(255,255,255,.14)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px);max-width:1240px;margin:0 auto}
+header.band{padding-bottom:8px}
+h1{font-weight:300;font-size:clamp(32px,5vw,52px);line-height:1.05;margin:0 0 16px;text-wrap:balance}
+h2{font-weight:600;font-size:24px;margin:0 0 6px}
+p{max-width:68ch;margin:0 0 12px;color:var(--mute)}
+p strong{color:var(--ink);font-weight:600}
+nav{display:flex;gap:20px;flex-wrap:wrap;margin-top:18px}
+nav a{color:var(--sky);text-decoration:none;border-bottom:1px solid rgba(143,211,255,.4);padding:10px 0}
+nav a:focus-visible{outline:2px solid var(--pink);outline-offset:3px}
+section{border-top:1px solid var(--line)}
+figure{margin:20px 0 0}
+.scroll{overflow-x:auto}
+.scroll svg{display:block;width:100%;min-width:860px;height:auto}
+figcaption{color:var(--mute);font-size:15px;margin-top:12px;max-width:80ch}
+code{font-family:"IBM Plex Mono",monospace;font-size:.9em;color:var(--ink);overflow-wrap:anywhere}
+svg text{font-family:"Hanken Grotesk",system-ui,sans-serif;fill:var(--ink)}
+svg .m{fill:var(--mute)}
+svg .c{font-family:"IBM Plex Mono",monospace}
+svg .t{font-weight:600}
+svg .p{fill:var(--pink)}
+svg .s{fill:var(--sky)}
+footer{color:var(--mute);font-size:14px}
+html{scroll-padding-top:24px}
+</style>
+</head>
+<body>
+<header class="band">
+  <h1>personalkafka, drawn: a segmented log that survives kill&nbsp;-9</h1>
+  <p>Three views of the repository as it stands. The storage engine (<code>internal/record</code>, <code>internal/storage</code>) and its crash test are built; the broker, client library, partitions and consumer offsets are on the README roadmap and are drawn dashed.</p>
+  <nav class="scroll"><a href="#concepts">1 · Concepts</a><a href="#flow">2 · Data flow</a><a href="#arch">3 · Architecture</a></nav>
+</header>
+
+<section id="concepts"><div class="band">
+<h2>Concepts: a log is a folder of segments, a segment is records plus a sparse index</h2>
+<p>Every name below is a type, field or file from the code. Offsets are record numbers; positions are byte addresses inside one <code>.log</code> file.</p>
+<figure><div class="scroll">
+<svg viewBox="0 0 1100 640" role="img" aria-label="A Log holds segments ordered by base offset; the newest is active. Inside a segment, records sit back to back in a .log file and a sparse .index maps some offsets to byte positions. A record is length, CRC-32C and payload; an index entry is relative offset and position.">
+<defs>
+<marker id="c-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8fd3ff"/></marker>
+<marker id="c-p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff5c8a"/></marker>
+</defs>
+
+<!-- Log -->
+<rect x="20" y="16" width="1060" height="188" rx="14" fill="rgba(255,255,255,.03)" stroke="rgba(143,211,255,.45)"/>
+<text x="40" y="46" font-size="18" class="t">Log</text>
+<text x="84" y="46" font-size="13" class="m">folder data/ · segments oldest first</text>
+<text x="1060" y="46" font-size="12" class="m" text-anchor="end">Config: MaxSegmentBytes (16 MiB) · MaxLogBytes · MaxAge</text>
+
+<g opacity=".5">
+<rect x="40" y="66" width="240" height="120" rx="10" fill="none" stroke="#ffffff" stroke-dasharray="5 5"/>
+<text x="56" y="92" font-size="15" class="t">segment 0</text>
+<text x="56" y="111" font-size="12" class="m">offsets 0–999</text>
+<rect x="56" y="124" width="100" height="24" rx="5" fill="none" stroke="#ffffff"/><text x="106" y="140" font-size="11" class="c" text-anchor="middle">…0000.log</text>
+<rect x="164" y="124" width="100" height="24" rx="5" fill="none" stroke="#ffffff"/><text x="214" y="140" font-size="11" class="c" text-anchor="middle">…0000.index</text>
+<text x="56" y="172" font-size="12" class="p">deleted by retention</text>
+</g>
+
+<rect x="296" y="66" width="240" height="120" rx="10" fill="rgba(255,255,255,.04)" stroke="rgba(255,255,255,.4)"/>
+<text x="312" y="92" font-size="15" class="t">segment 1000</text>
+<text x="312" y="111" font-size="12" class="m">offsets 1000–1999</text>
+<rect x="312" y="124" width="100" height="24" rx="5" fill="none" stroke="#8fd3ff"/><text x="362" y="140" font-size="11" class="c" text-anchor="middle">…1000.log</text>
+<rect x="420" y="124" width="100" height="24" rx="5" fill="none" stroke="#8fd3ff"/><text x="470" y="140" font-size="11" class="c" text-anchor="middle">…1000.index</text>
+<text x="312" y="172" font-size="12" class="m">sealed · fsynced on roll</text>
+
+<rect x="552" y="66" width="240" height="120" rx="10" fill="rgba(255,255,255,.04)" stroke="rgba(255,255,255,.4)"/>
+<text x="568" y="92" font-size="15" class="t">segment 2000</text>
+<text x="568" y="111" font-size="12" class="m">offsets 2000–2999</text>
+<rect x="568" y="124" width="100" height="24" rx="5" fill="none" stroke="#8fd3ff"/><text x="618" y="140" font-size="11" class="c" text-anchor="middle">…2000.log</text>
+<rect x="676" y="124" width="100" height="24" rx="5" fill="none" stroke="#8fd3ff"/><text x="726" y="140" font-size="11" class="c" text-anchor="middle">…2000.index</text>
+<text x="568" y="172" font-size="12" class="m">sealed · fsynced on roll</text>
+
+<rect x="808" y="66" width="240" height="120" rx="10" fill="rgba(255,92,138,.08)" stroke="#ff5c8a" stroke-width="1.5"/>
+<text x="824" y="92" font-size="15" class="t">segment 3000</text>
+<text x="824" y="111" font-size="12" class="m">baseOffset 3000 · nextOffset 3011</text>
+<rect x="824" y="124" width="100" height="24" rx="5" fill="none" stroke="#8fd3ff"/><text x="874" y="140" font-size="11" class="c" text-anchor="middle">…3000.log</text>
+<rect x="932" y="124" width="100" height="24" rx="5" fill="none" stroke="#8fd3ff"/><text x="982" y="140" font-size="11" class="c" text-anchor="middle">…3000.index</text>
+<text x="824" y="172" font-size="12" class="p">active · appends land here</text>
+
+<!-- zoom connectors -->
+<path d="M808 186V240M1048 186V240" stroke="#ff5c8a" stroke-opacity=".35" stroke-dasharray="3 4" fill="none"/>
+
+<!-- Inside segment -->
+<rect x="20" y="240" width="1060" height="236" rx="14" fill="rgba(255,255,255,.03)" stroke="rgba(255,92,138,.5)"/>
+<text x="40" y="268" font-size="15" class="t">Inside segment 3000</text>
+
+<path d="M553 330C600 296 710 296 757 330" fill="none" stroke="#ff5c8a" stroke-width="1.5" marker-end="url(#c-p)"/>
+<text x="655" y="292" font-size="12" class="p" text-anchor="middle">Read(3008): jump to 3005, scan 3 records</text>
+
+<text x="40" y="352" font-size="12" class="c">…3000.log</text>
+<text x="40" y="368" font-size="11" class="m">offset · byte pos</text>
+<g font-size="12" text-anchor="middle">
+<rect x="180" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)"/><text x="213" y="351">3000</text><text x="213" y="366" font-size="11" class="m">0</text>
+<rect x="248" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)"/><text x="281" y="351">3001</text><text x="281" y="366" font-size="11" class="m">900</text>
+<rect x="316" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)"/><text x="349" y="351">3002</text><text x="349" y="366" font-size="11" class="m">1800</text>
+<rect x="384" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)"/><text x="417" y="351">3003</text><text x="417" y="366" font-size="11" class="m">2700</text>
+<rect x="452" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)"/><text x="485" y="351">3004</text><text x="485" y="366" font-size="11" class="m">3600</text>
+<rect x="520" y="334" width="66" height="40" rx="5" fill="rgba(143,211,255,.22)" stroke="#8fd3ff"/><text x="553" y="351">3005</text><text x="553" y="366" font-size="11" class="m">4500</text>
+<rect x="588" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)"/><text x="621" y="351">3006</text><text x="621" y="366" font-size="11" class="m">5400</text>
+<rect x="656" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)"/><text x="689" y="351">3007</text><text x="689" y="366" font-size="11" class="m">6300</text>
+<rect x="724" y="334" width="66" height="40" rx="5" fill="rgba(255,92,138,.18)" stroke="#ff5c8a"/><text x="757" y="351">3008</text><text x="757" y="366" font-size="11" class="m">7200</text>
+<rect x="792" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)"/><text x="825" y="351">3009</text><text x="825" y="366" font-size="11" class="m">8100</text>
+<rect x="860" y="334" width="66" height="40" rx="5" fill="rgba(143,211,255,.22)" stroke="#8fd3ff"/><text x="893" y="351">3010</text><text x="893" y="366" font-size="11" class="m">9000</text>
+<rect x="928" y="334" width="66" height="40" rx="5" fill="none" stroke="rgba(255,255,255,.4)" stroke-dasharray="4 4"/><text x="961" y="351" class="m">next</text><text x="961" y="366" font-size="11" class="m">9900</text>
+</g>
+<text x="1004" y="351" font-size="11" class="m">size</text>
+<text x="1004" y="366" font-size="11" class="m">= 9900</text>
+
+<text x="40" y="441" font-size="12" class="c">…3000.index</text>
+<rect x="180" y="420" width="120" height="32" rx="5" fill="rgba(143,211,255,.12)" stroke="#8fd3ff"/><text x="240" y="441" font-size="12" text-anchor="middle">5 → 4500</text>
+<rect x="308" y="420" width="120" height="32" rx="5" fill="rgba(143,211,255,.12)" stroke="#8fd3ff"/><text x="368" y="441" font-size="12" text-anchor="middle">10 → 9000</text>
+<path d="M240 420C240 398 553 404 553 380" fill="none" stroke="#8fd3ff" marker-end="url(#c-a)"/>
+<path d="M368 420C368 396 893 404 893 380" fill="none" stroke="#8fd3ff" marker-end="url(#c-a)"/>
+<text x="1060" y="436" font-size="12" class="m" text-anchor="end">one entry per ≥ 4 KiB of records</text>
+<text x="1060" y="454" font-size="12" class="m" text-anchor="end">held in memory · binary search</text>
+
+<!-- Byte layouts -->
+<text x="40" y="520" font-size="15" class="t">Record</text>
+<text x="102" y="520" font-size="12" class="m">internal/record · one per Append</text>
+<rect x="40" y="534" width="130" height="40" fill="rgba(143,211,255,.12)" stroke="#8fd3ff"/><text x="105" y="551" font-size="12" text-anchor="middle">length</text><text x="105" y="566" font-size="11" class="m" text-anchor="middle">4 B</text>
+<rect x="170" y="534" width="130" height="40" fill="rgba(143,211,255,.12)" stroke="#8fd3ff"/><text x="235" y="551" font-size="12" text-anchor="middle">CRC-32C</text><text x="235" y="566" font-size="11" class="m" text-anchor="middle">4 B</text>
+<rect x="300" y="534" width="300" height="40" fill="none" stroke="rgba(255,255,255,.5)"/><text x="450" y="551" font-size="12" text-anchor="middle">payload</text><text x="450" y="566" font-size="11" class="m" text-anchor="middle">0 – 1 MiB</text>
+<path d="M40 584v6h260v-6" fill="none" stroke="#a9bdd3"/>
+<text x="170" y="608" font-size="12" class="m" text-anchor="middle">HeaderSize = 8 · big-endian</text>
+<text x="450" y="608" font-size="12" class="m" text-anchor="middle">CRC (Castagnoli) covers these bytes</text>
+
+<text x="680" y="520" font-size="15" class="t">Index entry</text>
+<text x="770" y="520" font-size="12" class="m">8 B, written with WriteAt</text>
+<rect x="680" y="534" width="190" height="40" fill="rgba(143,211,255,.12)" stroke="#8fd3ff"/><text x="775" y="551" font-size="12" text-anchor="middle">relOffset</text><text x="775" y="566" font-size="11" class="m" text-anchor="middle">4 B</text>
+<rect x="870" y="534" width="190" height="40" fill="rgba(143,211,255,.12)" stroke="#8fd3ff"/><text x="965" y="551" font-size="12" text-anchor="middle">pos</text><text x="965" y="566" font-size="11" class="m" text-anchor="middle">4 B</text>
+<text x="775" y="608" font-size="12" class="m" text-anchor="middle">offset − baseOffset</text>
+<text x="965" y="608" font-size="12" class="m" text-anchor="middle">byte position in .log</text>
+</svg>
+</div>
+<figcaption>The <strong>Log</strong> rolls to a new segment, named after its first offset and zero-padded to 20 digits so name order equals offset order, once the active one reaches <code>MaxSegmentBytes</code>. Retention only ever removes the oldest segment, so the log never has a gap. The index is sparse: a lookup lands on the nearest entry at or before the offset, then reads forward. The first records of a segment have no entry and are found from byte 0.</figcaption>
+</figure>
+</div></section>
+
+<section id="flow"><div class="band">
+<h2>Data flow: three paths through the same files</h2>
+<p>Bytes only enter through <strong>Append</strong>, leave through <strong>Read</strong>, and get repaired by <strong>OpenLog</strong> before either is allowed to run.</p>
+<figure><div class="scroll">
+<svg viewBox="0 0 1100 600" role="img" aria-label="Write path: Append, roll if full, encode, write, index, return offset. Read path: range check, binary search segment, index lookup, scan forward, CRC check. Open path: read directory, recover torn tail of newest segment, open segments, rebuild active index, apply retention.">
+<defs>
+<marker id="f-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8fd3ff"/></marker>
+<marker id="f-p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff5c8a"/></marker>
+</defs>
+<g fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.12)">
+<rect x="10" y="10" width="1080" height="190" rx="12"/>
+<rect x="10" y="210" width="1080" height="180" rx="12"/>
+<rect x="10" y="400" width="1080" height="190" rx="12"/>
+</g>
+
+<!-- WRITE -->
+<text x="30" y="48" font-size="18" class="t s">Write</text>
+<text x="30" y="68" font-size="12" class="m">Log.Append</text>
+<text x="30" y="84" font-size="12" class="m">producer side</text>
+<g fill="rgba(143,211,255,.1)" stroke="#8fd3ff">
+<rect x="170" y="40" width="128" height="56" rx="8"/><rect x="322" y="40" width="128" height="56" rx="8" stroke="#ff5c8a"/><rect x="474" y="40" width="128" height="56" rx="8"/><rect x="626" y="40" width="128" height="56" rx="8"/><rect x="778" y="40" width="128" height="56" rx="8"/><rect x="930" y="40" width="128" height="56" rx="8"/>
+</g>
+<g text-anchor="middle">
+<text x="234" y="64" font-size="13" class="t">Append</text><text x="234" y="83" font-size="11" class="m">payload bytes</text>
+<text x="386" y="64" font-size="13" class="t">segment full?</text><text x="386" y="83" font-size="11" class="m">≥ MaxSegmentBytes</text>
+<text x="538" y="64" font-size="13" class="t">record.Encode</text><text x="538" y="83" font-size="11" class="m">len · crc · payload</text>
+<text x="690" y="64" font-size="13" class="t">file.Write</text><text x="690" y="83" font-size="11" class="m">cut back on error</text>
+<text x="842" y="64" font-size="13" class="t">trackIndex</text><text x="842" y="83" font-size="11" class="m">entry per ≥ 4 KiB</text>
+<text x="994" y="64" font-size="13" class="t">return offset</text><text x="994" y="83" font-size="11" class="m">size += n · next++</text>
+</g>
+<g stroke="#8fd3ff" marker-end="url(#f-a)"><path d="M298 68H320"/><path d="M450 68H472"/><path d="M602 68H624"/><path d="M754 68H776"/><path d="M906 68H928"/></g>
+<text x="461" y="60" font-size="11" class="m" text-anchor="middle">no</text>
+<path d="M386 96V128" stroke="#ff5c8a" marker-end="url(#f-p)"/>
+<text x="394" y="116" font-size="11" class="p">yes</text>
+<rect x="300" y="130" width="196" height="50" rx="8" fill="rgba(255,92,138,.1)" stroke="#ff5c8a"/>
+<text x="398" y="151" font-size="13" class="t" text-anchor="middle">roll()</text>
+<text x="398" y="169" font-size="11" class="m" text-anchor="middle">fsync old · open new · DeleteOld</text>
+<path d="M496 155H538V98" fill="none" stroke="#ff5c8a" marker-end="url(#f-p)"/>
+<path d="M690 96V133" stroke="#8fd3ff" marker-end="url(#f-a)"/><text x="698" y="120" font-size="11" class="m">O_APPEND</text>
+<rect x="650" y="135" width="80" height="30" rx="5" fill="none" stroke="#ffffff"/><text x="690" y="155" font-size="12" class="c" text-anchor="middle">.log</text>
+<path d="M842 96V133" stroke="#8fd3ff" marker-end="url(#f-a)"/><text x="850" y="120" font-size="11" class="m">WriteAt</text>
+<rect x="802" y="135" width="80" height="30" rx="5" fill="none" stroke="#ffffff"/><text x="842" y="155" font-size="12" class="c" text-anchor="middle">.index</text>
+
+<!-- READ -->
+<text x="30" y="248" font-size="18" class="t s">Read</text>
+<text x="30" y="268" font-size="12" class="m">Log.Read</text>
+<text x="30" y="284" font-size="12" class="m">fetch by offset</text>
+<g fill="rgba(143,211,255,.1)" stroke="#8fd3ff">
+<rect x="170" y="240" width="128" height="56" rx="8"/><rect x="322" y="240" width="128" height="56" rx="8"/><rect x="474" y="240" width="128" height="56" rx="8"/><rect x="626" y="240" width="128" height="56" rx="8"/><rect x="778" y="240" width="128" height="56" rx="8"/><rect x="930" y="240" width="128" height="56" rx="8"/>
+</g>
+<g text-anchor="middle">
+<text x="234" y="264" font-size="13" class="t">Read(offset)</text><text x="234" y="283" font-size="11" class="m">record number</text>
+<text x="386" y="264" font-size="13" class="t">in range?</text><text x="386" y="283" font-size="11" class="m">first base ≤ off &lt; next</text>
+<text x="538" y="264" font-size="13" class="t">find segment</text><text x="538" y="283" font-size="11" class="m">binary search bases</text>
+<text x="690" y="264" font-size="13" class="t">index.lookup</text><text x="690" y="283" font-size="11" class="m">nearest entry ≤ off</text>
+<text x="842" y="264" font-size="13" class="t">scan forward</text><text x="842" y="283" font-size="11" class="m">SectionReader + bufio</text>
+<text x="994" y="264" font-size="13" class="t">record.Read</text><text x="994" y="283" font-size="11" class="m">CRC ok → payload</text>
+</g>
+<g stroke="#8fd3ff" marker-end="url(#f-a)"><path d="M298 268H320"/><path d="M450 268H472"/><path d="M602 268H624"/><path d="M754 268H776"/><path d="M906 268H928"/></g>
+<text x="461" y="260" font-size="11" class="m" text-anchor="middle">yes</text>
+<path d="M386 296V328" stroke="#ff5c8a" marker-end="url(#f-p)"/><text x="394" y="316" font-size="11" class="p">no</text>
+<rect x="322" y="330" width="128" height="40" rx="8" fill="rgba(255,92,138,.1)" stroke="#ff5c8a"/><text x="386" y="355" font-size="12" text-anchor="middle">ErrOutOfRange</text>
+<rect x="640" y="335" width="100" height="30" rx="5" fill="none" stroke="#ffffff"/><text x="690" y="355" font-size="12" class="c" text-anchor="middle">entries</text>
+<path d="M690 333V298" stroke="#8fd3ff" marker-end="url(#f-a)"/><text x="698" y="320" font-size="11" class="m">in memory</text>
+<rect x="802" y="335" width="80" height="30" rx="5" fill="none" stroke="#ffffff"/><text x="842" y="355" font-size="12" class="c" text-anchor="middle">.log</text>
+<path d="M842 333V298" stroke="#8fd3ff" marker-end="url(#f-a)"/><text x="850" y="320" font-size="11" class="m">from pos</text>
+<path d="M994 296V328" stroke="#ff5c8a" marker-end="url(#f-p)"/><text x="1002" y="316" font-size="11" class="p">bad CRC</text>
+<rect x="930" y="330" width="128" height="40" rx="8" fill="rgba(255,92,138,.1)" stroke="#ff5c8a"/><text x="994" y="355" font-size="12" text-anchor="middle">ErrCorrupt</text>
+
+<!-- OPEN -->
+<text x="30" y="438" font-size="18" class="t s">Open</text>
+<text x="30" y="458" font-size="12" class="m">OpenLog</text>
+<text x="30" y="474" font-size="12" class="m">after a crash</text>
+<text x="30" y="490" font-size="12" class="m">or a clean stop</text>
+<g fill="rgba(143,211,255,.1)" stroke="#8fd3ff">
+<rect x="170" y="430" width="128" height="56" rx="8"/><rect x="322" y="430" width="128" height="56" rx="8"/><rect x="474" y="430" width="128" height="56" rx="8" stroke="#ff5c8a"/><rect x="626" y="430" width="128" height="56" rx="8"/><rect x="778" y="430" width="128" height="56" rx="8"/><rect x="930" y="430" width="128" height="56" rx="8"/>
+</g>
+<g text-anchor="middle">
+<text x="234" y="454" font-size="13" class="t">OpenLog(dir)</text><text x="234" y="473" font-size="11" class="m">MkdirAll · ReadDir</text>
+<text x="386" y="454" font-size="13" class="t">parse names</text><text x="386" y="473" font-size="11" class="m">zero-pad = sorted</text>
+<text x="538" y="454" font-size="13" class="t">recoverSegment</text><text x="538" y="473" font-size="11" class="m">newest segment only</text>
+<text x="690" y="454" font-size="13" class="t">openSegment ×N</text><text x="690" y="473" font-size="11" class="m">count · load index</text>
+<text x="842" y="454" font-size="13" class="t">rebuildIndex</text><text x="842" y="473" font-size="11" class="m">active segment</text>
+<text x="994" y="454" font-size="13" class="t">DeleteOld</text><text x="994" y="473" font-size="11" class="m">size / age limits</text>
+</g>
+<g stroke="#8fd3ff" marker-end="url(#f-a)"><path d="M298 458H320"/><path d="M450 458H472"/><path d="M602 458H624"/><path d="M754 458H776"/><path d="M906 458H928"/></g>
+<path d="M538 486V518" stroke="#ff5c8a" marker-end="url(#f-p)"/><text x="546" y="506" font-size="11" class="p">torn tail?</text>
+<rect x="464" y="520" width="148" height="44" rx="8" fill="rgba(255,92,138,.1)" stroke="#ff5c8a"/>
+<text x="538" y="539" font-size="12" text-anchor="middle">Truncate + fsync</text><text x="538" y="555" font-size="11" class="m" text-anchor="middle">keep whole records</text>
+<path d="M842 486V518" stroke="#8fd3ff" marker-end="url(#f-a)"/><text x="850" y="506" font-size="11" class="m">rewrites</text>
+<rect x="802" y="520" width="80" height="30" rx="5" fill="none" stroke="#ffffff"/><text x="842" y="540" font-size="12" class="c" text-anchor="middle">.index</text>
+<path d="M994 486V518" stroke="#8fd3ff" marker-end="url(#f-a)"/>
+<rect x="930" y="520" width="128" height="40" rx="8" fill="rgba(143,211,255,.22)" stroke="#8fd3ff"/><text x="994" y="545" font-size="12" text-anchor="middle">ready to Append</text>
+</svg>
+</div>
+<figcaption>A record is only reported saved after <code>file.Write</code> returns; an index write that fails is skipped, because the record is already safe and lookups simply scan a little further. Only the newest segment can hold a half-written record, since every older segment was fsynced when the log rolled past it; that is why recovery and index rebuild touch the active segment alone.</figcaption>
+</figure>
+</div></section>
+
+<section id="arch"><div class="band">
+<h2>Architecture: an engine finished from the bottom up, a broker still to come</h2>
+<p>Solid boxes exist in the repository today. Dashed boxes are the README's feature list, placed where they would sit on top of the engine.</p>
+<figure><div class="scroll">
+<svg viewBox="0 0 1100 636" role="img" aria-label="Planned producer, consumer and client library talk over TCP to a planned broker with topics, partitions and consumer offsets. The broker would call the built storage engine (Log, segment, index), which uses the built record package and writes files to disk. The built crashwriter and TestCrash exercise the storage engine.">
+<defs>
+<marker id="r-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8fd3ff"/></marker>
+<marker id="r-p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ff5c8a"/></marker>
+<marker id="r-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#a9bdd3"/></marker>
+</defs>
+
+<!-- legend -->
+<path d="M876 42H916" stroke="#8fd3ff" stroke-width="2"/><text x="926" y="46" font-size="12">built</text>
+<path d="M876 66H916" stroke="#a9bdd3" stroke-width="2" stroke-dasharray="5 4"/><text x="926" y="70" font-size="12" class="m">planned (README roadmap)</text>
+
+<!-- clients (planned) -->
+<g fill="none" stroke="#a9bdd3" stroke-dasharray="5 4">
+<rect x="40" y="20" width="170" height="60" rx="8"/><rect x="260" y="20" width="320" height="60" rx="8"/><rect x="630" y="20" width="170" height="60" rx="8"/>
+</g>
+<g text-anchor="middle">
+<text x="125" y="46" font-size="14" class="t">Producer</text><text x="125" y="65" font-size="11" class="m">sends records</text>
+<text x="420" y="46" font-size="14" class="t">client library</text><text x="420" y="65" font-size="11" class="m">hash(key) → partition</text>
+<text x="715" y="46" font-size="14" class="t">Consumer</text><text x="715" y="65" font-size="11" class="m">fetches by offset</text>
+</g>
+<path d="M210 50H258" stroke="#a9bdd3" stroke-dasharray="4 3" marker-end="url(#r-w)"/><text x="234" y="42" font-size="11" class="m" text-anchor="middle">uses</text>
+<path d="M630 50H582" stroke="#a9bdd3" stroke-dasharray="4 3" marker-end="url(#r-w)"/><text x="606" y="42" font-size="11" class="m" text-anchor="middle">uses</text>
+<path d="M420 80V128" stroke="#a9bdd3" stroke-dasharray="4 3" marker-end="url(#r-w)" marker-start="url(#r-w)"/>
+<text x="430" y="108" font-size="12" class="m">TCP · length-prefixed frames · produce / fetch</text>
+
+<!-- broker (planned) -->
+<rect x="40" y="130" width="780" height="150" rx="12" fill="none" stroke="#a9bdd3" stroke-dasharray="5 4"/>
+<text x="60" y="156" font-size="16" class="t">Broker</text>
+<text x="122" y="156" font-size="12" class="m">one process, many connections</text>
+<g fill="none" stroke="#a9bdd3" stroke-dasharray="5 4">
+<rect x="60" y="172" width="230" height="60" rx="8"/><rect x="310" y="172" width="230" height="60" rx="8"/><rect x="560" y="172" width="240" height="60" rx="8"/>
+</g>
+<g text-anchor="middle">
+<text x="175" y="198" font-size="13" class="t">TCP server</text><text x="175" y="217" font-size="11" class="m">concurrent · graceful shutdown</text>
+<text x="425" y="198" font-size="13" class="t">topics &amp; partitions</text><text x="425" y="217" font-size="11" class="m">one Log per partition</text>
+<text x="680" y="198" font-size="13" class="t">consumer offsets</text><text x="680" y="217" font-size="11" class="m">internal topic · replayed on start</text>
+</g>
+<text x="60" y="262" font-size="12" class="m">fsync per write or on an interval · DeleteOld on a timer · p50/p99 benchmarks</text>
+<path d="M425 280V318" stroke="#a9bdd3" stroke-dasharray="4 3" marker-end="url(#r-w)"/>
+<text x="435" y="304" font-size="12" class="m">Append · Read · DeleteOld</text>
+
+<!-- storage (built) -->
+<rect x="40" y="320" width="780" height="130" rx="12" fill="rgba(143,211,255,.06)" stroke="#8fd3ff" stroke-width="1.5"/>
+<text x="60" y="346" font-size="16" class="t">internal/storage</text>
+<text x="196" y="346" font-size="12" class="m">the engine · crash-tested</text>
+<g fill="rgba(143,211,255,.1)" stroke="#8fd3ff">
+<rect x="60" y="364" width="200" height="64" rx="8"/><rect x="320" y="364" width="220" height="64" rx="8"/><rect x="600" y="364" width="200" height="64" rx="8"/>
+</g>
+<g text-anchor="middle">
+<text x="160" y="391" font-size="14" class="t">Log</text><text x="160" y="411" font-size="11" class="m">roll · retention · recovery</text>
+<text x="430" y="391" font-size="14" class="t">segment</text><text x="430" y="411" font-size="11" class="m">.log · append · read · rebuild</text>
+<text x="700" y="391" font-size="14" class="t">index</text><text x="700" y="411" font-size="11" class="m">.index · sparse · binary search</text>
+</g>
+<path d="M260 396H318" stroke="#8fd3ff" marker-end="url(#r-a)"/><text x="289" y="388" font-size="11" class="m" text-anchor="middle">owns N</text>
+<path d="M540 396H598" stroke="#8fd3ff" marker-end="url(#r-a)"/><text x="569" y="388" font-size="11" class="m" text-anchor="middle">owns 1</text>
+
+<!-- record (built) -->
+<path d="M280 450V478" stroke="#8fd3ff" marker-end="url(#r-a)"/><text x="290" y="469" font-size="11" class="m">frames bytes</text>
+<rect x="40" y="480" width="480" height="58" rx="10" fill="rgba(143,211,255,.06)" stroke="#8fd3ff" stroke-width="1.5"/>
+<text x="60" y="505" font-size="15" class="t">internal/record</text>
+<text x="60" y="525" font-size="12" class="m">Encode · Decode · Read · CRC-32C · 1 MiB max</text>
+
+<!-- disk -->
+<path d="M690 450V568" stroke="#8fd3ff" marker-end="url(#r-a)"/><text x="700" y="512" font-size="11" class="m">os.File · fsync</text>
+<rect x="40" y="570" width="780" height="50" rx="10" fill="rgba(255,255,255,.05)" stroke="rgba(255,255,255,.4)"/>
+<text x="60" y="600" font-size="13" class="t">disk</text>
+<text x="110" y="600" font-size="12" class="c">data/00000000000000000000.log  00000000000000000000.index  …</text>
+
+<!-- test harness (built) -->
+<rect x="870" y="330" width="210" height="60" rx="8" fill="rgba(143,211,255,.1)" stroke="#8fd3ff"/>
+<text x="975" y="356" font-size="14" class="t" text-anchor="middle">cmd/crashwriter</text><text x="975" y="375" font-size="11" class="m" text-anchor="middle">append forever, print offsets</text>
+<rect x="870" y="430" width="210" height="60" rx="8" fill="rgba(255,92,138,.1)" stroke="#ff5c8a"/>
+<text x="975" y="456" font-size="14" class="t" text-anchor="middle">TestCrash</text><text x="975" y="475" font-size="11" class="m" text-anchor="middle">kill -9 ×10 · reopen · verify</text>
+<path d="M870 360H822" stroke="#8fd3ff" marker-end="url(#r-a)"/><text x="846" y="352" font-size="11" class="m" text-anchor="middle">Append</text>
+<path d="M975 430V392" stroke="#ff5c8a" marker-end="url(#r-p)"/><text x="983" y="415" font-size="11" class="p">runs, kills</text>
+<path d="M870 440H822" stroke="#ff5c8a" marker-end="url(#r-p)"/><text x="846" y="458" font-size="11" class="p" text-anchor="middle">Read</text>
+</svg>
+</div>
+<figcaption>Dependencies point one way: <code>storage</code> imports <code>record</code>, nothing imports upward. <code>TestCrash</code> builds the real <code>crashwriter</code> binary, kills it at a random 20–80 ms, reopens the log and checks that every offset the writer printed is still readable with the right payload. The broker layer will call the same three <code>Log</code> methods the crash writer does.</figcaption>
+</figure>
+</div></section>
+
+<footer class="band">Drawn from the source on branch <code>claude/funny-allen-2eavha</code>: <code>internal/record/record.go</code>, <code>internal/storage/{log,segment,index}.go</code>, <code>cmd/crashwriter</code>. Byte positions in diagram 1 are illustrative (900-byte records).</footer>
+</body>
+</html>
