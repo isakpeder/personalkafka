@@ -14,9 +14,10 @@ var ErrOutOfRange = errors.New("storage: offset out of range")
 // default size a segment can reach before a new one is started
 const defaultMaxSegmentBytes = 16 << 20 // 16 MiB
 
-// Config holds the log's settings. A zero field means use the default.
+// Config holds the log's settings.
 type Config struct {
-	MaxSegmentBytes int64 // start a new segment once the newest one reaches this size
+	MaxSegmentBytes int64 // start a new segment once the newest one reaches this size, 0 means 16 MiB
+	MaxLogBytes     int64 // delete oldest segments once the whole log is bigger than this, 0 means keep everything
 }
 
 // Log is the full ordered list of records, stored as a folder of segments.
@@ -86,6 +87,11 @@ func OpenLog(dir string, config Config) (*Log, error) {
 		}
 		l.segments = append(l.segments, s)
 	}
+
+	// Settings might have changed since last time, so the log could already be over its limits
+	if err := l.DeleteOld(); err != nil {
+		return nil, errors.Join(err, l.Close())
+	}
 	return l, nil
 }
 
@@ -120,6 +126,37 @@ func (l *Log) roll() error {
 		return err
 	}
 	l.segments = append(l.segments, s)
+
+	// A segment just became deletable. Retention is cleanup, so a failed delete shouldn't
+	// fail the append, it gets tried again next roll.
+	l.DeleteOld()
+	return nil
+}
+
+// size is how many bytes all segments take up together
+func (l *Log) size() int64 {
+	var total int64
+	for _, s := range l.segments {
+		total += s.size
+	}
+	return total
+}
+
+// DeleteOld deletes the oldest segments while the log is over its limits.
+// The newest segment is never deleted, it's where new records go.
+func (l *Log) DeleteOld() error {
+	for len(l.segments) > 1 {
+		tooBig := l.config.MaxLogBytes > 0 && l.size() > l.config.MaxLogBytes
+		if !tooBig {
+			return nil
+		}
+
+		oldest := l.segments[0]
+		l.segments = l.segments[1:] // out of the log first, so reads of it give ErrOutOfRange even if deleting fails
+		if err := oldest.remove(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

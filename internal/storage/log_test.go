@@ -259,3 +259,36 @@ func TestOpenLogRebuildsIndex(t *testing.T) {
 		t.Errorf("entries = %d, want 0 (records are smaller than the index interval)", n)
 	}
 }
+
+func TestRetentionBySize(t *testing.T) {
+	dir := t.TempDir()
+	l := mustOpenLog(t, dir, Config{MaxSegmentBytes: 32, MaxLogBytes: 40})
+	appendRecords(t, l, 0, 7) // segments of 2 records: 0, 2, 4, 6
+
+	// Rolling to 4 made the log 64 bytes, so 0 went. Rolling to 6 did the same to 2.
+	if got, want := baseOffsets(l), []int64{4, 6}; !slices.Equal(got, want) {
+		t.Errorf("segments = %v, want %v", got, want)
+	}
+	for _, name := range []string{segmentName(0), indexName(0), segmentName(2)} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s still there: err = %v", name, err)
+		}
+	}
+	if _, err := l.Read(0); !errors.Is(err, ErrOutOfRange) {
+		t.Errorf("Read(0): err = %v, want ErrOutOfRange", err)
+	}
+	for i := 4; i < 7; i++ {
+		if payload, err := l.Read(int64(i)); err != nil || string(payload) != fmt.Sprintf("record-%d", i) {
+			t.Errorf("Read(%d) = %q, %v", i, payload, err)
+		}
+	}
+}
+
+func TestRetentionBySizeOnOpen(t *testing.T) {
+	dir := closedLog(t, 5) // segments 0, 2, 4, no size limit
+
+	l := mustOpenLog(t, dir, Config{MaxSegmentBytes: 32, MaxLogBytes: 20})
+	if got, want := baseOffsets(l), []int64{4}; !slices.Equal(got, want) {
+		t.Errorf("segments = %v, want %v", got, want)
+	}
+}
