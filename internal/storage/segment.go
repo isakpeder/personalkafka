@@ -52,20 +52,21 @@ func parseSegmentName(name string) (int64, error) {
 	return baseOffset, nil
 }
 
-// Returns how many records are in file.
-func countRecords(file io.Reader) (int64, error) {
+// Returns how many whole good records are at the start of file, and how many bytes they take up.
+// err says why it stopped early (cut off/damaged/disk failure), nil if it reached a clean end.
+func countRecords(file io.Reader) (count, size int64, err error) {
 	reader := bufio.NewReader(file) // reads file in big chunks -> so fewer trips to  OS
-	var count int64                 // starts at 0
 
 	for {
-		_, err := record.Read(reader) // read next record, dont need payload
-		if errors.Is(err, io.EOF) {   // no more records
-			return count, nil
+		payload, err := record.Read(reader)
+		if errors.Is(err, io.EOF) { // no more records
+			return count, size, nil
 		}
-		if err != nil { // cut off/damaged/disk failure
-			return 0, err
+		if err != nil { // stop here, count and size still say how much was good
+			return count, size, err
 		}
 		count++
+		size += int64(record.HeaderSize + len(payload)) // "hi" -> 8 + 2 = 10 bytes
 	}
 }
 
@@ -77,16 +78,9 @@ func openSegment(dir string, baseOffset int64) (*segment, error) {
 		return nil, err
 	}
 
-	// Ask OS for file's details cuz a reopened file might already hold records
-	info, err := file.Stat()
+	count, size, err := countRecords(file) // records already in file and their bytes (0, 0 if new)
 	if err != nil {
-		file.Close() // close if can't use
-		return nil, err
-	}
-
-	count, err := countRecords(file) // how many records are already in file (0 if new)
-	if err != nil {
-		file.Close()
+		file.Close() // close if can't use, recoverSegment fixes a damaged end
 		return nil, err
 	}
 
@@ -97,20 +91,54 @@ func openSegment(dir string, baseOffset int64) (*segment, error) {
 	}
 
 	// On reopen, count from where the last indexed record started, so spacing picks up where it left off
-	bytesSinceIndex := info.Size()
+	bytesSinceIndex := size
 	if n := len(idx.entries); n > 0 {
-		bytesSinceIndex = info.Size() - int64(idx.entries[n-1].pos)
+		bytesSinceIndex = size - int64(idx.entries[n-1].pos)
 	}
 
 	return &segment{
 		file:            file,
 		index:           idx,
-		size:            info.Size(),
+		size:            size,
 		baseOffset:      baseOffset,
 		nextOffset:      baseOffset + count,
 		indexInterval:   defaultIndexInterval,
 		bytesSinceIndex: bytesSinceIndex,
 	}, nil
+}
+
+// recoverSegment cuts a half written or damaged end off the segment starting at baseOffset,
+// keeping every whole good record before it. Returns how many bytes were cut (0 if none).
+func recoverSegment(dir string, baseOffset int64) (int64, error) {
+	file, err := os.OpenFile(filepath.Join(dir, segmentName(baseOffset)), os.O_RDWR, 0) // no O_CREATE, it must exist
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close() // openSegment reopens it after
+
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+
+	_, good, err := countRecords(file) // bytes of whole good records
+	if err != nil && !errors.Is(err, record.ErrIncomplete) && !errors.Is(err, record.ErrCorrupt) {
+		return 0, err // disk failure, not bad data, so dont cut anything
+	}
+	if good == info.Size() { // nothing bad at the end
+		return 0, nil
+	}
+
+	if err := file.Truncate(good); err != nil {
+		return 0, err
+	}
+	// The index might point at the bytes just cut, so delete it. A sparse index can be
+	// empty: lookups just scan from the start until it's rebuilt.
+	err = os.Remove(filepath.Join(dir, indexName(baseOffset)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	return info.Size() - good, file.Sync() // cut is on the disk before anything new is appended
 }
 
 // adds payload as a record at the end of the segmnt, and returns its offset (record number)

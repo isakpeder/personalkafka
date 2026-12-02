@@ -17,14 +17,14 @@ func TestEncodeLayout(t *testing.T) {
 		t.Fatalf("Encode: unexpected error: %v", err)
 	}
 
-	if len(got) != headerSize+len(payload) {
-		t.Fatalf("len = %d, want %d", len(got), headerSize+len(payload))
+	if len(got) != HeaderSize+len(payload) {
+		t.Fatalf("len = %d, want %d", len(got), HeaderSize+len(payload))
 	}
 	if n := binary.BigEndian.Uint32(got[0:4]); n != uint32(len(payload)) {
 		t.Errorf("length field = %d, want %d", n, len(payload))
 	}
-	if !bytes.Equal(got[headerSize:], payload) {
-		t.Errorf("payload = %q, want %q", got[headerSize:], payload)
+	if !bytes.Equal(got[HeaderSize:], payload) {
+		t.Errorf("payload = %q, want %q", got[HeaderSize:], payload)
 	}
 }
 
@@ -55,8 +55,8 @@ func TestEncodeEmpty(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Encode: unexpected error: %v", err)
 			}
-			if len(got) != headerSize {
-				t.Fatalf("len = %d, want %d", len(got), headerSize)
+			if len(got) != HeaderSize {
+				t.Fatalf("len = %d, want %d", len(got), HeaderSize)
 			}
 			if n := binary.BigEndian.Uint32(got[0:4]); n != 0 {
 				t.Errorf("length field = %d, want 0", n)
@@ -144,7 +144,7 @@ func TestDecodeCorrupt(t *testing.T) {
 		name string
 		pos  int
 	}{
-		{"payload byte", headerSize},
+		{"payload byte", HeaderSize},
 		{"crc byte", 4},
 	}
 	for _, tc := range tests {
@@ -235,7 +235,7 @@ func TestReadTruncated(t *testing.T) {
 
 func TestReadCorrupt(t *testing.T) {
 	rec := mustEncode(t, []byte("hello"))
-	rec[headerSize] ^= 0xFF
+	rec[HeaderSize] ^= 0xFF
 
 	if _, err := Read(bytes.NewReader(rec)); !errors.Is(err, ErrCorrupt) {
 		t.Errorf("err = %v, want ErrCorrupt", err)

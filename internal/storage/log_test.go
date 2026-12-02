@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/isakpeder/personalkafka/internal/record"
 )
 
 // mustOpenLog opens a log, failing the test on error. It's closed when the test ends.
@@ -137,5 +139,88 @@ func TestLogReadOutOfRange(t *testing.T) {
 		if _, err := l.Read(offset); !errors.Is(err, ErrOutOfRange) {
 			t.Errorf("Read(%d): err = %v, want ErrOutOfRange", offset, err)
 		}
+	}
+}
+
+// writeAt overwrites bytes in the file at path starting at byte pos, like a crash or bad disk would.
+func writeAt(t *testing.T, path string, data []byte, pos int64) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("os.OpenFile: unexpected error: %v", err)
+	}
+	defer f.Close()
+	if _, err := f.WriteAt(data, pos); err != nil {
+		t.Fatalf("WriteAt: unexpected error: %v", err)
+	}
+}
+
+// closedLog writes records 0 to n-1 with small segments, closes the log, and returns its folder.
+func closedLog(t *testing.T, n int) string {
+	t.Helper()
+	dir := t.TempDir()
+	l := mustOpenLog(t, dir, smallSegments)
+	appendRecords(t, l, 0, n)
+	if err := l.Close(); err != nil {
+		t.Fatalf("Close: unexpected error: %v", err)
+	}
+	return dir
+}
+
+func TestLogRecoversCutOffRecord(t *testing.T) {
+	dir := closedLog(t, 3)                                                    // segment 2 holds record-2, 16 bytes
+	writeAt(t, filepath.Join(dir, segmentName(2)), []byte{0, 0, 0, 8, 1}, 16) // 5 bytes of a record that never finished
+
+	l := mustOpenLog(t, dir, smallSegments)
+	checkRecords(t, l, 3)
+	appendRecords(t, l, 3, 5) // numbering carries on at 3
+	checkRecords(t, l, 5)
+}
+
+func TestLogRecoversCorruptRecord(t *testing.T) {
+	dir := closedLog(t, 3)
+	writeAt(t, filepath.Join(dir, segmentName(2)), []byte{'X'}, 8) // "record-2" -> "Xecord-2", CRC wont match
+
+	l := mustOpenLog(t, dir, smallSegments)
+	if _, err := l.Read(2); !errors.Is(err, ErrOutOfRange) {
+		t.Errorf("Read(2): err = %v, want ErrOutOfRange (record was cut)", err)
+	}
+	checkRecords(t, l, 2)
+	appendRecords(t, l, 2, 3) // offset 2 gets used again
+	checkRecords(t, l, 3)
+}
+
+func TestLogOlderSegmentDamaged(t *testing.T) {
+	dir := closedLog(t, 3)
+	writeAt(t, filepath.Join(dir, segmentName(0)), []byte{'X'}, 8) // older segments are never cut
+
+	if _, err := OpenLog(dir, smallSegments); !errors.Is(err, record.ErrCorrupt) {
+		t.Errorf("OpenLog: err = %v, want ErrCorrupt", err)
+	}
+}
+
+func TestRecoverSegment(t *testing.T) {
+	dir := t.TempDir()
+	s := mustOpen(t, dir, 1000)
+	s.indexInterval = 0 // index every record
+	mustAppend(t, s, "hi")
+	mustAppend(t, s, "hello")
+	s.close()
+
+	if cut, err := recoverSegment(dir, 1000); err != nil || cut != 0 {
+		t.Errorf("recoverSegment on good segment = %d, %v, want 0, nil", cut, err)
+	}
+
+	writeAt(t, filepath.Join(dir, segmentName(1000)), []byte{0, 0}, 23) // 2 junk bytes after "hello"
+	if cut, err := recoverSegment(dir, 1000); err != nil || cut != 2 {
+		t.Errorf("recoverSegment = %d, %v, want 2, nil", cut, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, indexName(1000))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("index still there after a cut: err = %v", err)
+	}
+
+	s = mustOpen(t, dir, 1000)
+	if s.size != 23 || s.nextOffset != 1002 {
+		t.Errorf("size, nextOffset = %d, %d, want 23, 1002", s.size, s.nextOffset)
 	}
 }

@@ -42,15 +42,28 @@ func OpenLog(dir string, config Config) (*Log, error) {
 		return nil, err
 	}
 
-	l := &Log{dir: dir, config: config}
+	var bases []int64
 	for _, file := range files {
 		if file.IsDir() || filepath.Ext(file.Name()) != ".log" { // skip .index files and anything else
 			continue
 		}
 		baseOffset, err := parseSegmentName(file.Name()) // "00000000000000001000.log" -> 1000
 		if err != nil {
-			return nil, errors.Join(err, l.Close())
+			return nil, err
 		}
+		bases = append(bases, baseOffset)
+	}
+
+	// A crash can leave a half written record at the end of the newest segment. Older ones were
+	// synced when the log rolled past them, so they're whole and opening them stays strict.
+	if len(bases) > 0 {
+		if _, err := recoverSegment(dir, bases[len(bases)-1]); err != nil {
+			return nil, err
+		}
+	}
+
+	l := &Log{dir: dir, config: config}
+	for _, baseOffset := range bases {
 		s, err := openSegment(dir, baseOffset)
 		if err != nil {
 			return nil, errors.Join(err, l.Close()) // close the segments already opened

@@ -7,7 +7,7 @@ import (
 	"io"
 )
 
-const headerSize = 8
+const HeaderSize = 8 // [length][crc] in front of every payload
 const maxPayloadSize = 1048576
 
 var ErrTooLarge = errors.New("record: payload too large") // Sentinel error for data payload exceeds max record size
@@ -23,14 +23,14 @@ func Encode(payload []byte) ([]byte, error) {
 		return nil, ErrTooLarge
 	}
 
-	buf := make([]byte, len(payload)+headerSize) // Allocate record of bytes
+	buf := make([]byte, len(payload)+HeaderSize) // Allocate record of bytes
 
 	// Store payload length as 4-byte number so reader knows how many payload bytes follow header.
 	binary.BigEndian.PutUint32(buf[0:4], uint32(len(payload)))
 
 	sum := crc32.Checksum(payload, crcTable)  // 'fingerprint' of bytes
 	binary.BigEndian.PutUint32(buf[4:8], sum) // store checksum
-	copy(buf[headerSize:], payload)           // copies payload bytes into buf
+	copy(buf[HeaderSize:], payload)           // copies payload bytes into buf
 
 	return buf, nil
 }
@@ -38,7 +38,7 @@ func Encode(payload []byte) ([]byte, error) {
 // Decode returns the data payload, the number of bytes the record used, and an error.
 // The returned payload points into buf, not a copy. It changes if buf is changed.
 func Decode(buf []byte) ([]byte, int, error) {
-	if len(buf) < headerSize {
+	if len(buf) < HeaderSize {
 		return nil, 0, ErrIncomplete
 	}
 
@@ -47,12 +47,12 @@ func Decode(buf []byte) ([]byte, int, error) {
 		return nil, 0, ErrCorrupt
 	}
 
-	end := headerSize + length
+	end := HeaderSize + length
 	if len(buf) < end {
 		return nil, 0, ErrIncomplete
 	}
 
-	payload := buf[headerSize:end]
+	payload := buf[HeaderSize:end]
 	want := binary.BigEndian.Uint32(buf[4:8])
 	got := crc32.Checksum(payload, crcTable)
 	if got != want {
@@ -65,7 +65,7 @@ func Decode(buf []byte) ([]byte, int, error) {
 // Read reads one record from r and returns a fresh copy of its payload.
 // Returns io.EOF at a clean end, ErrIncomplete if cut off, ErrCorrupt if damaged.
 func Read(r io.Reader) ([]byte, error) {
-	var hdr [headerSize]byte // Makes room for header
+	var hdr [HeaderSize]byte // Makes room for header
 
 	// read exactly 8 header bytes. ReadFull keeps reading until full (handles short reads)
 	_, err := io.ReadFull(r, hdr[:])
@@ -84,10 +84,10 @@ func Read(r io.Reader) ([]byte, error) {
 		return nil, ErrCorrupt
 	}
 
-	buf := make([]byte, headerSize+length) // room for whole record
-	copy(buf[:headerSize], hdr[:])         // header at front
+	buf := make([]byte, HeaderSize+length) // room for whole record
+	copy(buf[:HeaderSize], hdr[:])         // header at front
 
-	_, err = io.ReadFull(r, buf[headerSize:]) // read payload into rest of buf. any EOF means mid-record
+	_, err = io.ReadFull(r, buf[HeaderSize:]) // read payload into rest of buf. any EOF means mid-record
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, ErrIncomplete
 	}
