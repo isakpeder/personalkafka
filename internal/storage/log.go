@@ -11,14 +11,27 @@ import (
 // ErrOutOfRange means the offset was never written, or was already deleted.
 var ErrOutOfRange = errors.New("storage: offset out of range")
 
+// default size a segment can reach before a new one is started
+const defaultMaxSegmentBytes = 16 << 20 // 16 MiB
+
+// Config holds the log's settings. A zero field means use the default.
+type Config struct {
+	MaxSegmentBytes int64 // start a new segment once the newest one reaches this size
+}
+
 // Log is the full ordered list of records, stored as a folder of segments.
 type Log struct {
 	dir      string     // folder holding the .log and .index files
+	config   Config     // settings, defaults filled in
 	segments []*segment // oldest first, the last one gets new records
 }
 
 // OpenLog opens every segment in folder dir, creating the folder and a first segment if there are none.
-func OpenLog(dir string) (*Log, error) {
+func OpenLog(dir string, config Config) (*Log, error) {
+	if config.MaxSegmentBytes <= 0 {
+		config.MaxSegmentBytes = defaultMaxSegmentBytes
+	}
+
 	if err := os.MkdirAll(dir, 0o755); err != nil { // creates "data" and any missing parent folders, ok if it exists
 		return nil, err
 	}
@@ -29,7 +42,7 @@ func OpenLog(dir string) (*Log, error) {
 		return nil, err
 	}
 
-	l := &Log{dir: dir}
+	l := &Log{dir: dir, config: config}
 	for _, file := range files {
 		if file.IsDir() || filepath.Ext(file.Name()) != ".log" { // skip .index files and anything else
 			continue
@@ -63,8 +76,31 @@ func (l *Log) active() *segment {
 
 // Append adds payload to the end of the log and returns its offset.
 func (l *Log) Append(payload []byte) (int64, error) {
+	if l.active().size >= l.config.MaxSegmentBytes { // newest segment is full, start the next one first
+		if err := l.roll(); err != nil {
+			return 0, err
+		}
+	}
 	offset, _, err := l.active().append(payload) // position stays inside storage, callers only need the offset
 	return offset, err
+}
+
+// roll starts a new segment, numbered by the next offset: segment 0 holding 0-999 -> new segment 1000.
+func (l *Log) roll() error {
+	old := l.active()
+
+	// The old segment never gets written again, so put it on the disk now.
+	// That way after a crash only the newest segment can have a half writen record at its end.
+	if err := old.sync(); err != nil {
+		return err
+	}
+
+	s, err := openSegment(l.dir, old.nextOffset)
+	if err != nil {
+		return err
+	}
+	l.segments = append(l.segments, s)
+	return nil
 }
 
 // Read returns the payload of record number offset.
